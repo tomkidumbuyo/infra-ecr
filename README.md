@@ -405,3 +405,50 @@ operational rather than code generation:
 
 Do not apply production merely because validation succeeds. A Terraform plan
 is the final authority for changes to already-deployed resources.
+
+## System clock cron jobs (configuration only)
+
+`terraform/modules/time_cron` is mounted by both development and production.
+It defines seven EventBridge scheduled rules and HTTPS API destinations for
+`/time/ticks/{minute,hour,day,week,month,quarter,year}`. Each rule checks every
+UTC minute; the clock service determines which IANA zones reached that calendar
+boundary. This covers fractional offsets and DST without per-zone cron copies.
+Original scheduled event time is preserved in `occurred_at` on retries.
+
+Each environment generates one64character random `TIME_CRON_TOKEN`, stores it in
+the existing SSM SecureString backend secret module and injects it into ECS.
+The same secret configures the EventBridge API destination connection. No real
+secret belongs in tracked tfvars, outputs, examples or GitHub Actions.
+EventBridge stores connection credentials in its managed Secrets Manager secret;
+Terraform's encrypted remote state also contains the generated secret.
+
+The target has a one-request/second limit, ten retries and a one-hour delivery
+window. An encrypted14day SQS dead-letter queue and CloudWatch alarm expose
+failed ticks. The output `time_cron_failed_ticks_queue_url` locates that queue.
+No notification topic is invented: connect the alarm to the operator's existing
+notification policy when configuring monitoring. The API handler only records a
+clock event and returns; provider and pipeline work runs asynchronously. Keep
+its response under EventBridge's5second API-destination timeout.
+
+`time_cron_enabled` defaults to true for the next matching deployment. Set it to
+false to provision/retain rules disabled during an outage or staged rollout.
+First deploy a backend image containing the clock migration, authenticated
+routes and environment secret, then enable rules. `depends_on = [module.backend]`
+orders infrastructure creation; it does not prove an independently deployed
+application image contains these endpoints. A health probe and one authenticated
+minute tick are release checks. Both current API origins are public HTTPS with
+trusted certificates. If moving time to a private/isolated service, update the
+origin and configure EventBridge private connectivity before enabling targets.
+
+This change has **not** been applied or deployed. Deliberately stopped AWS
+servers remain stopped. Local acceptance invokes the isolated localhost clock
+endpoint directly, with no host cron installation. Offline validation used a
+clean local directory, cached providers, synthetic credentials and native
+Terraform mock-provider tests; no cloud plan or apply was performed. An initial
+init in the existing environment picked up cached S3 backend state and failed
+credential/metadata discovery; validation was moved out of that environment.
+
+See backend `docs/TIME.md` for local cron examples, clock precision, timezone
+boundaries and missed-tick replay. Failed events retain their original timestamp;
+replay within48hours. Historical pipeline catch-up policy is owned by Integration
+schedule dispatch, separate from globally idempotent clock recording.

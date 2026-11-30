@@ -62,7 +62,7 @@ module "backend_secrets" {
 
   project_name     = "workwife"
   environment      = var.environment
-  parameter_values = var.backend_parameter_store_secrets
+  parameter_values = merge(var.backend_parameter_store_secrets, { TIME_CRON_TOKEN = random_password.time_cron.result })
 }
 
 resource "random_password" "mailpit_admin" {
